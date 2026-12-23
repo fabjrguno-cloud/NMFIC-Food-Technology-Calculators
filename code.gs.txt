@@ -1,0 +1,766 @@
+const SPREADSHEET_ID = '1RDqVUrob78MLgMlWg2LSCEF8Q1kR_RZaStkA3MqnKjU';
+const SHEET_SESSIONS = 'Sessions';
+const SHEET_FORMULATIONS = 'Formulations';
+const SHEET_THERMAL = 'ThermalCalculations';
+const SHEET_CALCULATOR_ACCESS = 'CalculatorAccessLog';
+const SHEET_RESEARCHER_ACTIVITY = 'ResearcherActivityLog';
+
+const ADMIN_USERNAME = 'USTP_NMFIC';
+const ADMIN_PASSWORD = 'ustpnmfic@2015';
+
+function doGet(e) {
+  // Keep the portal page available so the login screen can display a useful
+  // backend error if spreadsheet access has not yet been configured.
+  try {
+    ensureSheetsInitialized();
+  } catch (initError) {
+    Logger.log('NMFIC spreadsheet initialization failed: ' +
+      (initError && initError.message ? initError.message : initError));
+  }
+  const template = HtmlService.createTemplateFromFile('Index');
+  template.pageTitle = 'NMFIC Technical Portal';
+  return template.evaluate()
+    .setTitle('NMFIC Technical Portal')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function include(filename) {
+  const cleanName = String(filename || '').replace(/\.html$/i, '').split('/').pop();
+  try {
+    return HtmlService.createHtmlOutputFromFile(cleanName).getContent();
+  } catch (err) {
+    return '<!-- Missing HTML template: ' + cleanName + ' -->';
+  }
+}
+
+function getAdminConfig() {
+  // Optional Script Properties override avoids hard-coding credentials in the deployed source.
+  const props = PropertiesService.getScriptProperties();
+  const username = props.getProperty('NMFIC_ADMIN_USERNAME') || ADMIN_USERNAME;
+  const configuredHash = props.getProperty('NMFIC_ADMIN_PASSWORD_SHA256');
+  const passwordHash = configuredHash || sha256Hex(props.getProperty('NMFIC_ADMIN_PASSWORD') || ADMIN_PASSWORD);
+  return { username: username, passwordHash: passwordHash };
+}
+
+/**
+ * Resolve the spreadsheet used by this web app.
+ *
+ * Priority:
+ * 1) Script Property NMFIC_SPREADSHEET_ID (allows the administrator to change
+ *    the workbook without editing source code).
+ * 2) SPREADSHEET_ID constant retained as the supplied-project fallback.
+ * 3) Active spreadsheet only when neither explicit ID is configured.
+ *
+ * An explicitly configured but inaccessible ID is reported as an error; the
+ * code never silently switches to a different workbook.
+ */
+function getNMFICSpreadsheet_() {
+  const propertyId = String(
+    PropertiesService.getScriptProperties().getProperty('NMFIC_SPREADSHEET_ID') || ''
+  ).trim();
+  const configuredId = propertyId || String(SPREADSHEET_ID || '').trim();
+
+  if (configuredId) {
+    try {
+      return SpreadsheetApp.openById(configuredId);
+    } catch (err) {
+      throw new Error(
+        'Cannot open the configured NMFIC spreadsheet (' + configuredId + '). ' +
+        (err && err.message ? err.message : String(err)) +
+        ' Check that the account executing this web app has Editor access.'
+      );
+    }
+  }
+
+  const active = SpreadsheetApp.getActiveSpreadsheet();
+  if (active) return active;
+  throw new Error('No NMFIC spreadsheet is configured. Set NMFIC_SPREADSHEET_ID in Script Properties or SPREADSHEET_ID in Code.gs.');
+}
+
+function ensureSheetsInitialized() {
+  const ss = getNMFICSpreadsheet_();
+
+  const sessionsSheet = ss.getSheetByName(SHEET_SESSIONS) || ss.insertSheet(SHEET_SESSIONS);
+  const sessionHeaders = ['Token', 'Username', 'Role', 'CreatedAt', 'ExpiresAt', 'ResearcherName', 'Revoked'];
+  if (sessionsSheet.getLastRow() === 0) {
+    sessionsSheet.getRange(1, 1, 1, sessionHeaders.length).setValues([sessionHeaders]);
+  } else if (sessionsSheet.getLastColumn() < sessionHeaders.length) {
+    sessionsSheet.getRange(1, 1, 1, sessionHeaders.length).setValues([sessionHeaders]);
+  } else {
+    const currentHeaders = sessionsSheet.getRange(1, 1, 1, sessionHeaders.length).getValues()[0];
+    if (String(currentHeaders[0] || '').trim() !== 'Token') {
+      throw new Error('The Sessions sheet exists but its first column is not "Token". Please check the sheet structure before continuing.');
+    }
+    sessionsSheet.getRange(1, 1, 1, sessionHeaders.length).setValues([sessionHeaders]);
+  }
+
+  const formSheet = ss.getSheetByName(SHEET_FORMULATIONS) || ss.insertSheet(SHEET_FORMULATIONS);
+  if (formSheet.getLastRow() === 0) {
+    formSheet.appendRow([
+      'Timestamp', 'Username', 'ProductName', 'PreparedBy', 'BatchSize',
+      'BatchUnit', 'PilotKg', 'ProductionKg', 'YieldTargetPct',
+      'TotalPercent', 'Status', 'WarningCount', 'ItemsJson'
+    ]);
+  }
+
+  const accessSheet = ss.getSheetByName(SHEET_CALCULATOR_ACCESS) || ss.insertSheet(SHEET_CALCULATOR_ACCESS);
+  if (accessSheet.getLastRow() === 0) {
+    accessSheet.appendRow(['Access Date', 'Signed-in Technical Researcher', 'Calculator', 'User Using Calculator', 'Product Name', 'NMFIC Reference Number', 'Client Name']);
+  }
+
+  const activitySheet = ss.getSheetByName(SHEET_RESEARCHER_ACTIVITY) || ss.insertSheet(SHEET_RESEARCHER_ACTIVITY);
+  if (activitySheet.getLastRow() === 0) {
+    activitySheet.getRange(1, 1, 1, 5).setValues([[
+      'Timestamp', 'Signed-in Account', 'Technical Researcher', 'Activity', 'Calculator'
+    ]]);
+    activitySheet.setFrozenRows(1);
+  }
+
+  const thermSheet = ss.getSheetByName(SHEET_THERMAL) || ss.insertSheet(SHEET_THERMAL);
+  if (thermSheet.getLastRow() === 0) {
+    thermSheet.appendRow([
+      'Timestamp', 'Username', 'ReferenceTempC', 'ZValueC', 'TimeUnit',
+      'TrapezoidF', 'SimpsonF', 'SimpsonMethod', 'PointsCount', 'DataJson'
+    ]);
+  }
+
+  return ss;
+}
+
+function getSpreadsheet() {
+  return ensureSheetsInitialized();
+}
+
+/**
+ * Run this from the Apps Script editor to verify spreadsheet connectivity.
+ * It returns the actual spreadsheet name and ID without changing any data.
+ */
+function testNMFICSpreadsheetConnection() {
+  const ss = getNMFICSpreadsheet_();
+  return {
+    ok: true,
+    spreadsheetName: ss.getName(),
+    spreadsheetId: ss.getId(),
+    url: ss.getUrl()
+  };
+}
+
+/**
+ * Optional one-time setup for standalone Apps Script deployments.
+ * Pass the spreadsheet ID copied from the Google Sheets URL.
+ */
+function setNMFICSpreadsheetId(spreadsheetId) {
+  const id = String(spreadsheetId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{20,}$/.test(id)) {
+    throw new Error('Enter a valid Google Spreadsheet ID copied from its URL.');
+  }
+  const ss = SpreadsheetApp.openById(id); // Verify access before saving.
+  PropertiesService.getScriptProperties().setProperty('NMFIC_SPREADSHEET_ID', id);
+  return { ok: true, spreadsheetName: ss.getName(), spreadsheetId: ss.getId() };
+}
+
+function sha256Hex(input) {
+  const bytes = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    String(input || ''),
+    Utilities.Charset.UTF_8
+  );
+  return bytes.map(b => {
+    const v = b < 0 ? b + 256 : b;
+    return ('0' + v.toString(16)).slice(-2);
+  }).join('');
+}
+
+function login(username, password) {
+  const cleanUser = String(username || '').trim();
+  const rawPass = String(password || '').trim();
+
+  if (!cleanUser || !rawPass) {
+    return { ok: false, message: 'Please enter both username and password.' };
+  }
+
+  const adminCfg = getAdminConfig();
+  const userMatches = cleanUser.toLowerCase() === adminCfg.username.toLowerCase();
+  const passMatches = sha256Hex(rawPass) === adminCfg.passwordHash;
+
+  if (!userMatches || !passMatches) {
+    return { ok: false, message: 'Invalid administrator credentials.' };
+  }
+
+  const token = Utilities.getUuid();
+  const now = new Date();
+  const expires = new Date(now.getTime() + 1000 * 60 * 60 * 12);
+
+  // Do not report a successful login unless the session is actually persisted.
+  const ss = getSpreadsheet();
+  const sessionSheet = ss.getSheetByName(SHEET_SESSIONS);
+  if (!sessionSheet) throw new Error('The Sessions sheet could not be initialized.');
+  sessionSheet.appendRow([token, adminCfg.username, 'Admin', now.toISOString(), expires.toISOString(), '', false]);
+  SpreadsheetApp.flush();
+
+  try {
+    CacheService.getScriptCache().put('sess_' + token, JSON.stringify({
+      username: adminCfg.username,
+      role: 'Admin',
+      researcherName: '',
+      expiresAt: expires.getTime()
+    }), 21600);
+  } catch (err) {}
+
+  return {
+    ok: true,
+    token: token,
+    username: adminCfg.username,
+    role: 'Admin',
+    researcherName: ''
+  };
+}
+
+function validateSession(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return { ok: false };
+
+  // The Sessions worksheet is the source of truth. Cache-only validation can
+  // produce a false positive when a cached token remains after its row is
+  // deleted, moved, or the workbook has changed.
+  try {
+    const ss = getSpreadsheet();
+    const sheet = ss.getSheetByName(SHEET_SESSIONS);
+    if (!sheet || sheet.getLastRow() < 2) return { ok: false };
+
+    const lastRow = sheet.getLastRow();
+    const width = Math.max(7, sheet.getLastColumn());
+    const rows = sheet.getRange(2, 1, lastRow - 1, width).getValues();
+
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i][0] || '').trim() !== cleanToken) continue;
+
+      const expiresAt = new Date(rows[i][4]).getTime();
+      const revoked = rows[i][6] === true || String(rows[i][6]).toLowerCase() === 'true';
+      if (revoked || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+        try { CacheService.getScriptCache().remove('sess_' + cleanToken); } catch (cacheErr) {}
+        return { ok: false };
+      }
+
+      const result = {
+        ok: true,
+        username: String(rows[i][1] || ADMIN_USERNAME),
+        role: String(rows[i][2] || 'Admin'),
+        researcherName: String(rows[i][5] || '')
+      };
+
+      // Cache is now only an optimization after a verified sheet lookup.
+      try {
+        CacheService.getScriptCache().put('sess_' + cleanToken, JSON.stringify({
+          username: result.username,
+          role: result.role,
+          researcherName: result.researcherName,
+          expiresAt: expiresAt
+        }), Math.max(1, Math.min(21600, Math.floor((expiresAt - Date.now()) / 1000))));
+      } catch (cacheErr) {}
+      return result;
+    }
+  } catch (err) {
+    Logger.log('validateSession failed: ' + (err && err.message ? err.message : err));
+  }
+
+  try { CacheService.getScriptCache().remove('sess_' + cleanToken); } catch (cacheErr) {}
+  return { ok: false };
+}
+
+function logout(token) {
+  const cleanToken = String(token || '').trim();
+  if (!cleanToken) return { ok: true };
+
+  try {
+    CacheService.getScriptCache().remove('sess_' + cleanToken);
+  } catch (err) {}
+
+  const ss = getSpreadsheet();
+  if (ss) {
+    const sheet = ss.getSheetByName(SHEET_SESSIONS);
+    if (sheet && sheet.getLastRow() >= 2) {
+      const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(7, sheet.getLastColumn())).getValues();
+      for (let i = values.length - 1; i >= 0; i--) {
+        if (String(values[i][0] || '').trim() === cleanToken) {
+          sheet.getRange(i + 2, 7).setValue(true);
+          break;
+        }
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function calculatePearson(input, token) {
+  if (!input || typeof input !== 'object') throw new Error('Calculation inputs are missing.');
+  const aConc = Number(input.aConcentration);
+  const bConc = Number(input.bConcentration);
+  const target = Number(input.targetConcentration);
+  const batchSize = Number(input.batchSize);
+
+  if (![aConc, bConc, target, batchSize].every(Number.isFinite) || batchSize <= 0) {
+    throw new Error('Please provide valid numeric concentrations and a positive batch size.');
+  }
+  if (aConc === bConc) {
+    throw new Error('Ingredient A and Ingredient B concentrations must be different.');
+  }
+
+  const minC = Math.min(aConc, bConc);
+  const maxC = Math.max(aConc, bConc);
+  if (target < minC || target > maxC) {
+    throw new Error('Target concentration (' + target + ') must lie between ' + minC + ' and ' + maxC + '.');
+  }
+
+  const partsA = Math.abs(target - bConc);
+  const partsB = Math.abs(target - aConc);
+  const totalParts = partsA + partsB;
+
+  const propA = (partsA / totalParts) * 100;
+  const propB = (partsB / totalParts) * 100;
+  const amountA = (propA / 100) * batchSize;
+  const amountB = (propB / 100) * batchSize;
+  const finalConc = ((amountA * aConc) + (amountB * bConc)) / batchSize;
+
+  return {
+    component: input.component || 'Component',
+    basis: input.basis || '% w/w',
+    batchUnit: input.batchUnit || 'kg',
+    aName: input.aName || 'Ingredient A',
+    aConcentration: aConc,
+    bName: input.bName || 'Ingredient B',
+    bConcentration: bConc,
+    targetConcentration: target,
+    batchSize: batchSize,
+    proportionA: propA,
+    proportionB: propB,
+    amountA: amountA,
+    amountB: amountB,
+    finalConcentration: finalConc,
+    status: Math.abs(finalConc - target) < 1e-6 ? 'Exact Match' : 'Adjusted'
+  };
+}
+
+function computeFormulationDetails(payload) {
+  if (!payload || typeof payload !== 'object') throw new Error('Formulation inputs are missing.');
+  const batchSize = Number(payload.batchSize);
+  const batchUnit = String(payload.batchUnit || 'g');
+  const pilotKg = Number(payload.pilotKg);
+  const prodKg = Number(payload.productionKg);
+  const yieldTarget = Number(payload.yieldTarget);
+
+  if (!Number.isFinite(batchSize) || batchSize <= 0) {
+    throw new Error('R&D batch size must be greater than zero.');
+  }
+
+  const rawItems = Array.isArray(payload.items) ? payload.items : [];
+  const items = rawItems
+    .map(it => ({
+      name: String(it.name || '').trim() || 'Unnamed Component',
+      type: String(it.type || 'Ingredient').trim(),
+      role: String(it.role || '').trim(),
+      percent: Number(it.percent),
+      maxPercent: it.maxPercent === '' || it.maxPercent === null || it.maxPercent === undefined ? null : Number(it.maxPercent)
+    }))
+    .filter(it => Number.isFinite(it.percent) && it.percent >= 0);
+
+  if (items.length === 0) {
+    throw new Error('Add at least one valid ingredient or additive row.');
+  }
+
+  const unitFactors = { g: 0.001, kg: 1, mg: 0.000001 };
+  if (!Object.prototype.hasOwnProperty.call(unitFactors, batchUnit)) {
+    throw new Error('Unsupported R&D batch unit. Select g, kg, or mg.');
+  }
+  const unitToKgFactor = unitFactors[batchUnit];
+
+  const batchKg = batchSize * unitToKgFactor;
+  const yieldFactor = Number.isFinite(yieldTarget) && yieldTarget > 0 ? (yieldTarget / 100) : 1;
+
+  let totalPercent = 0;
+  let warningCount = 0;
+
+  const computedItems = items.map(it => {
+    totalPercent += it.percent;
+    const gPerKg = it.percent * 10;
+    const selectedQty = (it.percent / 100) * batchSize;
+    const pilotQtyKg = Number.isFinite(pilotKg) && pilotKg > 0 ? ((it.percent / 100) * pilotKg) / yieldFactor : null;
+    const productionQtyKg = Number.isFinite(prodKg) && prodKg > 0 ? ((it.percent / 100) * prodKg) / yieldFactor : null;
+
+    let warning = 'OK';
+    if (it.maxPercent !== null && Number.isFinite(it.maxPercent) && it.percent > it.maxPercent) {
+      warning = 'EXCEEDS MAX (' + it.maxPercent + '%)';
+      warningCount++;
+    }
+
+    return {
+      name: it.name,
+      type: it.type,
+      role: it.role,
+      percent: it.percent,
+      maxPercent: it.maxPercent,
+      gPerKg: gPerKg,
+      selectedQty: selectedQty,
+      batchKg: batchKg,
+      pilotQtyKg: pilotQtyKg,
+      productionQtyKg: productionQtyKg,
+      warning: warning
+    };
+  });
+
+  const diff = Math.abs(totalPercent - 100);
+  const status = diff < 0.01 ? 'Balanced (100%)' : (totalPercent < 100 ? 'Under 100%' : 'Over 100%');
+
+  return {
+    productName: String(payload.productName || 'Untitled Formulation'),
+    preparedBy: String(payload.preparedBy || 'NMFIC Admin'),
+    batchSize: batchSize,
+    batchUnit: batchUnit,
+    pilotKg: Number.isFinite(pilotKg) ? pilotKg : null,
+    productionKg: Number.isFinite(prodKg) ? prodKg : null,
+    yieldTarget: Number.isFinite(yieldTarget) ? yieldTarget : 100,
+    totalPercent: totalPercent,
+    status: status,
+    warningCount: warningCount,
+    items: computedItems
+  };
+}
+
+function previewFormulationCalculation(payload, token) {
+  return computeFormulationDetails(payload);
+}
+
+function saveFormulationCalculation(payload, token) {
+  const result = computeFormulationDetails(payload);
+  const session = validateSession(token);
+  const username = session.ok ? session.username : getAdminConfig().username;
+
+  try {
+    const ss = getSpreadsheet();
+    if (ss) {
+      const sheet = ss.getSheetByName(SHEET_FORMULATIONS);
+      if (sheet) {
+        sheet.appendRow([
+          new Date().toISOString(),
+          username,
+          result.productName,
+          result.preparedBy,
+          result.batchSize,
+          result.batchUnit,
+          result.pilotKg || '',
+          result.productionKg || '',
+          result.yieldTarget,
+          result.totalPercent,
+          result.status,
+          result.warningCount,
+          JSON.stringify(result.items)
+        ]);
+      }
+    }
+  } catch (err) {}
+
+  return { ok: true, message: 'Formulation logged to Google Sheets for "' + result.productName + '".' };
+}
+
+
+/**
+ * Opens only the target spreadsheet directly. Unlike getSpreadsheet(), this
+ * does not re-run initialization for every sheet, which reduces save latency.
+ */
+function openNMFICSpreadsheetForLogging_() {
+  // Use exactly the same spreadsheet resolution as login and initialization.
+  return getNMFICSpreadsheet_();
+}
+
+function getOrCreateResearcherActivitySheet_(ss) {
+  let sheet = ss.getSheetByName(SHEET_RESEARCHER_ACTIVITY);
+  if (!sheet) sheet = ss.insertSheet(SHEET_RESEARCHER_ACTIVITY);
+
+  if (sheet.getLastRow() === 0) {
+    sheet.getRange(1, 1, 1, 5).setValues([[
+      'Timestamp', 'Signed-in Account', 'Technical Researcher', 'Activity', 'Calculator'
+    ]]);
+    sheet.setFrozenRows(1);
+  }
+  return sheet;
+}
+
+function appendResearcherActivity_(sheet, account, researcher, activity, calculator) {
+  sheet.appendRow([
+    new Date(),
+    String(account || ''),
+    String(researcher || ''),
+    String(activity || ''),
+    String(calculator || '')
+  ]);
+}
+
+/**
+ * Saves the researcher's name against the active login session and writes a
+ * LOGIN row to ResearcherActivityLog. The browser receives success only after
+ * SpreadsheetApp.flush() completes.
+ */
+/**
+ * Diagnostic: run from Apps Script editor with the current browser token
+ * (optional) to verify the exact spreadsheet and Sessions row being used.
+ */
+function diagnoseNMFICSession(token) {
+  const ss = getNMFICSpreadsheet_();
+  const sheet = ss.getSheetByName(SHEET_SESSIONS);
+  const cleanToken = String(token || '').trim();
+  const result = {
+    spreadsheetName: ss.getName(),
+    spreadsheetId: ss.getId(),
+    expectedSpreadsheetId: SPREADSHEET_ID,
+    sessionsSheetFound: Boolean(sheet),
+    sessionsLastRow: sheet ? sheet.getLastRow() : 0,
+    headers: sheet && sheet.getLastColumn() > 0
+      ? sheet.getRange(1, 1, 1, Math.min(7, sheet.getLastColumn())).getDisplayValues()[0]
+      : [],
+    tokenProvided: Boolean(cleanToken),
+    tokenFound: false,
+    matchingRow: null,
+    cachedSessionValid: false
+  };
+  if (cleanToken && sheet && sheet.getLastRow() >= 2) {
+    const values = sheet.getRange(2, 1, sheet.getLastRow() - 1, Math.max(7, sheet.getLastColumn())).getDisplayValues();
+    for (let i = values.length - 1; i >= 0; i--) {
+      if (String(values[i][0] || '').trim() === cleanToken) {
+        result.tokenFound = true;
+        result.matchingRow = i + 2;
+        break;
+      }
+    }
+    const cached = CacheService.getScriptCache().get('sess_' + cleanToken);
+    if (cached) {
+      try {
+        const parsed = JSON.parse(cached);
+        result.cachedSessionValid = Boolean(parsed && Number(parsed.expiresAt) > Date.now());
+      } catch (e) {}
+    }
+  }
+  return result;
+}
+
+function registerTechnicalResearcher(name, token) {
+  const cleanToken = String(token || '').trim();
+  const researcherName = String(name || '').trim().replace(/\s+/g, ' ');
+
+  if (!cleanToken) throw new Error('Your sign-in session is missing. Please sign in again.');
+  if (researcherName.length < 2 || researcherName.length > 100) {
+    throw new Error('Enter a valid researcher name (2–100 characters).');
+  }
+
+  const session = validateSession(cleanToken);
+  if (!session || !session.ok) {
+    throw new Error('Your session has expired. Please sign in again.');
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    throw new Error('The activity log is busy. Please try saving again in a moment.');
+  }
+
+  try {
+    const ss = openNMFICSpreadsheetForLogging_();
+    const sessions = ss.getSheetByName(SHEET_SESSIONS);
+    if (!sessions || sessions.getLastRow() < 2) {
+      throw new Error('The login session could not be found in the Sessions sheet of spreadsheet ' + ss.getId() + '. Please sign out, deploy the latest version, and sign in again.');
+    }
+
+    const lastRow = sessions.getLastRow();
+    const width = Math.max(7, sessions.getLastColumn());
+    const rows = sessions.getRange(2, 1, lastRow - 1, width).getValues();
+    let sessionRow = -1;
+
+    for (let i = rows.length - 1; i >= 0; i--) {
+      if (String(rows[i][0] || '').trim() === cleanToken) {
+        const expiresAt = new Date(rows[i][4]).getTime();
+        const revoked = rows[i][6] === true || String(rows[i][6]).toLowerCase() === 'true';
+        if (revoked || !Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          throw new Error('Your session has expired. Please sign in again.');
+        }
+        sessionRow = i + 2;
+        break;
+      }
+    }
+
+    if (sessionRow < 0) throw new Error('The login session token is not present in the Sessions sheet of spreadsheet ' + ss.getId() + '. This usually means the deployed login and researcher-gate code are using different spreadsheet IDs or an old deployment. Sign out, deploy the latest version, then sign in again.');
+
+    // Column F stores the researcher name for this specific login session.
+    sessions.getRange(sessionRow, 6).setValue(researcherName);
+
+    const activitySheet = getOrCreateResearcherActivitySheet_(ss);
+    appendResearcherActivity_(activitySheet, session.username, researcherName, 'LOGIN', '');
+
+    // Update the cache so subsequent calculator access logs can use the name
+    // without another spreadsheet read.
+    const expiresAt = new Date(sessions.getRange(sessionRow, 5).getValue()).getTime();
+    CacheService.getScriptCache().put('sess_' + cleanToken, JSON.stringify({
+      username: session.username,
+      role: 'Admin',
+      researcherName: researcherName,
+      expiresAt: expiresAt
+    }), Math.max(1, Math.min(21600, Math.floor((expiresAt - Date.now()) / 1000))));
+
+    SpreadsheetApp.flush();
+    return {
+      ok: true,
+      researcherName: researcherName,
+      message: 'Researcher information saved to Google Sheets.'
+    };
+  } catch (err) {
+    throw new Error(err && err.message ? err.message : 'Unable to save researcher information to Google Sheets.');
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/**
+ * Records every calculator opening in ResearcherActivityLog.
+ * Signature intentionally matches JavaScript.html: (calculatorName, token).
+ */
+function logCalculatorAccess(calculator, token) {
+  const cleanToken = String(token || '').trim();
+  const session = validateSession(cleanToken);
+  if (!session || !session.ok) throw new Error('Your session has expired. Please sign in again.');
+
+  const researcherName = String(session.researcherName || '').trim();
+  if (!researcherName) throw new Error('Please save the technical researcher name before opening a calculator.');
+
+  const calculatorName = String(calculator || '').trim().replace(/\s+/g, ' ');
+  if (!calculatorName || calculatorName.length > 180) {
+    throw new Error('A valid calculator name is required.');
+  }
+
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) throw new Error('The activity log is busy. Please try again.');
+
+  try {
+    const ss = openNMFICSpreadsheetForLogging_();
+    const activitySheet = getOrCreateResearcherActivitySheet_(ss);
+    const now = new Date();
+    appendResearcherActivity_(activitySheet, session.username, researcherName, 'CALCULATOR_OPEN', calculatorName);
+    SpreadsheetApp.flush();
+
+    return {
+      ok: true,
+      calculator: calculatorName,
+      researcherName: researcherName,
+      accessDate: now.toISOString()
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function calculateThermalLethality(input, token) {
+  if (!input || typeof input !== 'object') throw new Error('Thermal calculation inputs are missing.');
+  const tRef = Number(input.referenceTemperature);
+  const zVal = Number(input.zValue);
+  const timeUnit = input.timeUnit === 'minutes' ? 'minutes' : 'seconds';
+  const times = Array.isArray(input.times) ? input.times.map(Number) : [];
+  const temps = Array.isArray(input.temperatures) ? input.temperatures.map(Number) : [];
+
+  if (!Number.isFinite(tRef) || !Number.isFinite(zVal) || zVal <= 0) {
+    throw new Error('Provide a valid reference temperature and a positive z-value.');
+  }
+  if (times.length < 2 || times.length !== temps.length) {
+    throw new Error('Provide matching time and temperature arrays with at least two points.');
+  }
+  if (!times.every(Number.isFinite) || !temps.every(Number.isFinite)) {
+    throw new Error('Time and temperature arrays must contain only finite numeric values.');
+  }
+  for (let i = 1; i < times.length; i++) {
+    if (times[i] <= times[i - 1]) {
+      throw new Error('Time values must be strictly increasing with no duplicates.');
+    }
+  }
+
+  const timeScale = timeUnit === 'seconds' ? (1 / 60) : 1;
+  const rows = times.map((t, idx) => {
+    const temp = temps[idx];
+    const rate = Math.pow(10, (temp - tRef) / zVal);
+    if (!Number.isFinite(rate)) throw new Error('The calculated lethal rate is outside the supported numeric range. Check temperatures, reference temperature, and z-value.');
+    return {
+      time: t,
+      timeMinutes: t * timeScale,
+      temperature: temp,
+      lethalRate: rate
+    };
+  });
+
+  let trapSum = 0;
+  for (let i = 1; i < rows.length; i++) {
+    const dt = rows[i].timeMinutes - rows[i - 1].timeMinutes;
+    trapSum += 0.5 * (rows[i].lethalRate + rows[i - 1].lethalRate) * dt;
+  }
+
+  let simpsonAvailable = false;
+  let simpsonF = null;
+  let simpsonMethod = 'Requires odd number of points (even intervals)';
+  let simpsonMessage = 'Composite Simpson’s 1/3 rule requires equally spaced intervals with an even number of subintervals.';
+
+  const nIntervals = rows.length - 1;
+  if (nIntervals >= 2 && nIntervals % 2 === 0) {
+    const hMinutes = rows[1].timeMinutes - rows[0].timeMinutes;
+    let equallySpaced = hMinutes > 0;
+    for (let i = 1; i < rows.length - 1; i++) {
+      const step = rows[i + 1].timeMinutes - rows[i].timeMinutes;
+      if (Math.abs(step - (rows[1].timeMinutes - rows[0].timeMinutes)) > 1e-6 * Math.max(1, Math.abs(step))) {
+        equallySpaced = false;
+        break;
+      }
+    }
+
+    if (equallySpaced) {
+      let oddSum = 0;
+      let evenSum = 0;
+      for (let i = 1; i < rows.length - 1; i++) {
+        if (i % 2 === 1) oddSum += rows[i].lethalRate;
+        else evenSum += rows[i].lethalRate;
+      }
+      simpsonF = (hMinutes / 3) * (rows[0].lethalRate + rows[rows.length - 1].lethalRate + 4 * oddSum + 2 * evenSum);
+      simpsonAvailable = true;
+      simpsonMethod = 'Composite Simpson’s 1/3 Rule (equal Δt)';
+      simpsonMessage = 'Equal time intervals detected; Composite Simpson’s 1/3 rule applied.';
+    } else {
+      simpsonMessage = 'Intervals are unequally spaced; use Trapezoidal rule or resample at equal intervals for Simpson’s rule.';
+    }
+  }
+
+  try {
+    const ss = getSpreadsheet();
+    if (ss) {
+      const sheet = ss.getSheetByName(SHEET_THERMAL);
+      if (sheet) {
+        const session = validateSession(token);
+        sheet.appendRow([
+          new Date().toISOString(),
+          session.ok ? session.username : getAdminConfig().username,
+          tRef,
+          zVal,
+          timeUnit,
+          trapSum,
+          simpsonAvailable ? simpsonF : '',
+          simpsonMethod,
+          rows.length,
+          JSON.stringify(rows)
+        ]);
+      }
+    }
+  } catch (err) {}
+
+  return {
+    referenceTemperature: tRef,
+    zValue: zVal,
+    timeUnit: timeUnit,
+    trapezoidF: trapSum,
+    simpsonAvailable: simpsonAvailable,
+    simpsonF: simpsonF,
+    simpsonMethod: simpsonMethod,
+    simpsonMessage: simpsonMessage,
+    rows: rows
+  };
+}

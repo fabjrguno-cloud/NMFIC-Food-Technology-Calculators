@@ -1,0 +1,36 @@
+<div class="login-image-panel">
+  <img class="login-building-photo" src="/assets/nmfic-building.jpeg" alt="Northern Mindanao Food Innovation Center building">
+</div>
+<div class="login-panel">
+  <div class="auth-header">
+    <img
+      id="nmficLogo"
+      class="brand-logo"
+      src="https://drive.google.com/thumbnail?id=16Rl-wEF2wlXEg6K-qIjZuvOsGrOk88Zx&sz=w500"
+      alt="Northern Mindanao Food Innovation Center Logo"
+      onerror="handleLogoError(this)"
+    >
+    <div id="logoFallback" class="logo-fallback" style="display:none">NMFIC</div>
+    <div class="org-title">Northern Mindanao</div>
+    <div class="org-subtitle">FOOD INNOVATION CENTER</div>
+  </div>
+
+  <section class="login-card">
+    <h1 class="login-heading">Administrator Login</h1>
+    <p class="muted center" style="margin:0 0 14px;font-size:13px;">Authorized NMFIC personnel only</p>
+
+    <form id="loginForm" onsubmit="handleLogin(event)">
+      <label for="username">Username</label>
+      <input id="username" autocomplete="username" required placeholder="Enter username">
+
+      <label for="password">Password</label>
+      <div class="password-input-wrap">
+        <input id="password" type="password" autocomplete="current-password" required placeholder="Enter password">
+        <button id="passwordVisibilityToggle" class="password-visibility-toggle" type="button" aria-label="Show password" aria-pressed="false" onclick="togglePasswordVisibility()">Show</button>
+      </div>
+
+      <button id="loginButton" class="btn btn-primary full" type="submit">Log In</button>
+      <div id="loginError" class="error-message" role="alert"></div>
+    </form>
+  </section>
+</div>

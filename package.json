@@ -1,0 +1,13 @@
+{
+  "name": "nmfic-technical-researcher-portal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone web version of the NMFIC food technology calculator portal",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

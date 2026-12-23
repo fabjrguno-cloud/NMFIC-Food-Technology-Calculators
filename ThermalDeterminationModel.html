@@ -1,0 +1,38 @@
+<div id="thermalDeterminationModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tpdTitle">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="tpdTitle">Thermal Process Determination — Suggested Processing Method</h3>
+      <button type="button" class="modal-close" onclick="closeThermalDeterminationModal()">Close &#10005;</button>
+    </div>
+    <div class="modal-body">
+      <p class="muted" style="margin-top:0;font-size:13px;">
+        Enter your food product&rsquo;s equilibrium pH and water activity (a<sub>w</sub>) to determine the recommended thermal processing method before using the calculators.
+      </p>
+      <div class="grid-2">
+        <div>
+          <label for="tpdPh">Equilibrium Product pH</label>
+          <input id="tpdPh" type="number" step="0.01" min="0" max="14" value="5.4">
+        </div>
+        <div>
+          <label for="tpdAw">Water Activity (a<sub>w</sub>)</label>
+          <input id="tpdAw" type="number" step="0.01" min="0" max="1" value="0.96">
+        </div>
+      </div>
+      <div style="margin-top:14px;">
+        <button class="btn btn-primary" type="button" onclick="evaluateThermalProcess()">Suggest Processing Method</button>
+      </div>
+
+      <div id="tpdRecommendation" class="rec-card">
+        <strong style="color:var(--forest-green);display:block;margin-bottom:4px;">Suggested Method:</strong>
+        <strong style="color:var(--forest-green);font-size:16px;display:block;margin-bottom:4px;">Pasteurization / Boiling Water Bath (&le; 100 &deg;C)</strong>
+        <span style="font-size:13px;line-height:1.5;display:block;">
+          Acid or acidified food (pH &le; 4.6). <em>C. botulinum</em> spores cannot germinate; target vegetative pathogens, yeasts, molds, or heat-resistant enzymes. Recommended calculators: <strong>Pasteurization Units (PU), F-value, and D-value.</strong>
+        </span>
+      </div>
+
+      <div style="margin-top:18px;display:flex;justify-content:flex-end;">
+        <button type="button" class="btn btn-warm" onclick="closeThermalDeterminationModal()">Close &amp; Continue to Thermal Calculators</button>
+      </div>
+    </div>
+  </div>
+</div>

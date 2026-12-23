@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0C9511">
+  <title>NMFIC Technical Researcher's Portal</title>
+  <?!= include('Styles'); ?>
+  <script src="https://unpkg.com/lucide@latest"></script>
+</head>
+<body class="auth-mode">
+  <div id="loginView" class="shell">
+    <div class="login-image-panel">
+      <img class="login-building-photo" src="/assets/nmfic-building.jpeg" alt="Northern Mindanao Food Innovation Center building">
+    </div>
+    <div class="login-panel">
+      <div class="auth-header">
+        <img id="nmficLogo"
+             src="https://lh3.googleusercontent.com/d/1dY5yZ6eWwecgnjGVmjr7rDP86xIRf3z1"
+             alt="Northern Mindanao Food Innovation Center Logo"
+             onerror="handleLogoError(this)">
+        <div id="logoFallback" class="logo-fallback" style="display:none">NMFIC</div>
+        <div class="org-title">Northern Mindanao</div>
+        <div class="org-subtitle">FOOD INNOVATION CENTER</div>
+      </div>
+      <div class="login-card">
+        <h1 class="login-heading">Technical Researcher's Portal</h1>
+        <p class="muted center" style="font-size:12px;margin:5px 0 18px;">Sign in to access NMFIC Food Technology Tools</p>
+        <form id="loginForm" onsubmit="handleLogin(event)">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" required>
+          <label for="password">Password</label>
+          <div class="password-input-wrap">
+            <input id="password" name="password" type="password" autocomplete="current-password" required>
+            <button id="passwordVisibilityToggle" class="password-visibility-toggle" type="button" aria-label="Show password" aria-pressed="false" onclick="togglePasswordVisibility()">Show</button>
+          </div>
+          <button id="loginButton" class="btn btn-primary full" type="submit">Log In</button>
+          <div id="loginError" class="error-message" role="alert" aria-live="polite"></div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="appView" class="shell hidden">
+    <?!= include('Dashboard'); ?>
+  </div>
+
+  <div id="researcherGateModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="researcherGateTitle">
+    <div class="researcher-gate-box" style="background:#fff;">
+      <div class="researcher-gate-head">
+        <h3 id="researcherGateTitle">Technical Researcher Identification</h3>
+      </div>
+      <div class="researcher-gate-body">
+        <p class="muted" style="font-size:13px;margin-top:0;">Enter the full name of the technical researcher using this portal. This name will be recorded with calculator activity.</p>
+        <form id="researcherGateForm" onsubmit="saveTechnicalResearcher(event)" style="margin:0;">
+          <label for="researcherNameInput">Technical Researcher's Full Name</label>
+          <input id="researcherNameInput" type="text" maxlength="100" autocomplete="name" placeholder="Enter full name">
+          <div id="researcherGateError" class="error-message" role="alert" aria-live="polite"></div>
+          <div class="researcher-gate-actions">
+            <button id="saveResearcherNameButton" class="btn btn-primary" type="submit">Continue to Dashboard</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <?!= include('JavaScript'); ?>
+</body>
+</html>
